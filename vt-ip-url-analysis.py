@@ -1,472 +1,350 @@
+#!/usr/bin/env python3
+"""Look up IP addresses and URLs on VirusTotal API v3 and write report.html.
+
+Based on the MIT script by Brett Fullam (2022).
+Copyright (c) 2026 Christopher Urias.
+
+The API key is read from VT_API_KEY or API_KEY1, or from a .env file.
+It is never written into this file.
+"""
+
+from __future__ import annotations
+
 import argparse
-import time
-from pathlib import Path
-import requests
-import re
-import pandas as pd
-import json
 import base64
+import html
+import ipaddress
+import json
 import os
-import hashlib
-from dotenv import load_dotenv
-
-
-# //////////////////////////////////////////////
-#
-# Python Automated VT API v3 IP address and URL analysis 2.0
-# by Brett Fullam
-#
-# Accepts single entries for IP address or URL
-# Performs bulk IP address analysis
-# Performs bulk URL Analysis
-#
-# Outputs HTML report with hypertext links per entry
-# to VirusTotal's web-based GUI for a full report
-#
-# //////////////////////////////////////////////
-
-
-# load_dotenv will look for a .env file and if it finds one it will load the environment variables from it
-load_dotenv()
-
-"""
-/////  IMPORTANT  /////
-ADD .env to gitignore to keep it from being sent to github
-and exposing your API key in the repository
-"""
-
-# retrieve API key from .env file and store in a variable
-API_KEY = os.getenv("API_KEY1")
-
-
-# ////////////////////////////////// START Initiate the parser
-
-parser = argparse.ArgumentParser(description="Python Automated VT API v3 IP address and URL analysis 2.0 by Brett Fullam")
-parser.add_argument("-s", "--single-entry", help="ip or url for analysis")
-parser.add_argument("-i", "--ip-list", help="bulk ip address analysis")
-parser.add_argument("-u", "--url-list", help="bulk url analysis")
-parser.add_argument("-V", "--version", help="show program version", action="store_true")
-
-# ////////////////////////////////// END Initiate the parser
-
-
-# initialize dataframe variable
-dataframe = []
-
-report_time = ' '
-
-
-# ////////////////////////////////// START URL REPORT REQUEST
-
-# this is the function that will take user input or input from a list to submit urls to VirusTotal for url reports, receive and format the returned json for generating our html reports
-
-def urlReport(arg):
-
-    # user input, ip or url, to be submitted for a url analysis stored in the target_url variable
-    target_url = arg
-
-    # For a url analysis report virustotal requires the "URL identifier" or base64 representation of URL to scan (w/o padding)
-
-    # create virustotal "url identifier" from user input stored in target_url
-    # Encode the user submitted url to base64 and strip the "==" from the end
-    url_id = base64.urlsafe_b64encode(target_url.encode()).decode().strip("=")
-
-    # print(url_id)
-
-    # amend the virustotal apiv3 url to include the unique generated url_id
-    url = "https://www.virustotal.com/api/v3/urls/" + url_id
-
-
-    # while you can enter your API key directly for the "x-apikey" it's not recommended as a "best practice" and should be stored-accessed separately in a .env file (see comment under "load_dotenv()"" for more information
-    headers = {
-        "Accept": "application/json",
-        "x-apikey": API_KEY
-    }
-
-    response = requests.request("GET", url, headers=headers)
-
-    # load returned json from virustotal into a python dictionary called decodedResponse
-    decodedResponse = json.loads(response.text)
-
-    # grab the epoch timestamp at run time and convert to human-readable for the html report header information
-    timeStamp = time.time()
-
-    # set report_time to a global value to share the stored value with other functions    
-    global report_time
-
-    # convert epoch timestamp to human-readable date time formatted
-    report_time = time.strftime('%c', time.localtime(timeStamp))
-    
-    # set dataframe to a global value to share the stored value with other functions
-    global dataframe
-
-    # grab "last_analysis_date" key data to convert epoch timestamp to human readable date time formatted
-    epoch_time = (decodedResponse["data"]["attributes"]["last_analysis_date"])
-    
-    # convert epoch time to human readable date time and store in the time_formatted variable
-    # the original key last_analysis_date from the returned virustotal json will be removed and replaced with an updated last_analysis_date value that's now human readable
-    time_formatted = time.strftime('%c', time.localtime(epoch_time))
-
-    # create sha256 encoded vt "id" of each url or ip address to generate a hypertext link to a virustotal report in each table
-    # create a string value of the complete url to be encoded
-    UrlId_unEncrypted = ("http://" + target_url + "/")
-
-    # begin function for encrypting our hyperlink string to sha256
-    def encrypt_string(hash_string):
-        sha_signature = \
-            hashlib.sha256(hash_string.encode()).hexdigest()
-        return sha_signature
-
-    # store the hyperlink string to be hashed in the variable hash_string
-    hash_string = UrlId_unEncrypted
-    
-    # encrypt and store our sha256 hashed hypertext string as
-    sha_signature = encrypt_string(hash_string)
- 
-    # create the hypertext link to the virustotal.com report
-    vt_urlReportLink = ("https://www.virustotal.com/gui/url/" + sha_signature)
-
-    # strip the "data" and "attribute" keys from the decodedResponse dictionary and only include the keys listed within "attributes" to create a more concise list stored in a new dictionary called a_json
-    filteredResponse = (decodedResponse["data"]["attributes"])
-
-    # create an array of keys to be removed from attributes to focus on specific content for quicker/higher-level analysis
-    keys_to_remove = [
-        "last_http_response_content_sha256", 
-        "last_http_response_code",
-        "last_analysis_results",
-        "last_final_url", 
-        "last_http_response_content_length", 
-        "url", 
-        "last_analysis_date", 
-        "tags", 
-        "last_submission_date", 
-        "threat_names",
-        "last_http_response_headers",
-        "categories",
-        "last_modification_date",
-        "title",
-        "outgoing_links",
-        "first_submission_date",
-        "total_votes",
-        "type",
-        "id",
-        "links",
-        "trackers",
-        "last_http_response_cookies",
-        "html_meta"
-        ]
-
-    # iterate through the filteredResponse dictionary using the keys_to_remove array and pop to remove additional keys listed in the array
-    for key in keys_to_remove:
-      filteredResponse.pop(key, None)
-
-    # create a dataframe with the remaining keys stored in the filteredResponse dictionary
-    # orient="index" is necessary in order to list the index of attribute keys as rows and not as columns
-    dataframe = pd.DataFrame.from_dict(filteredResponse, orient="index")
-    
-    # rename the column header to the submitted url
-    dataframe.columns = [target_url]
-
-    # grab "malicious" key data from last_analysis_stats to create the first part of the community_score_info
-    community_score = (decodedResponse["data"]["attributes"]["last_analysis_stats"]["malicious"])
-
-    # grab the sum of last_analysis_stats to create the total number of security vendors that reviewed the URL for the second half of the community_score_info
-    total_vt_reviewers = (decodedResponse["data"]["attributes"]["last_analysis_stats"]["harmless"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["malicious"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["suspicious"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["undetected"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["timeout"])
-
-    # create a custom community score using community_score and the total_vt_reviewers values
-    community_score_info = str(community_score)+ ("/") + str(total_vt_reviewers) + ("  :  security vendors flagged this as malicious")
-
-    # amend dataframe with extra community score row
-    dataframe.loc['virustotal report',:] = vt_urlReportLink
-
-    # amend dataframe with extra community score row
-    dataframe.loc['community score',:] = community_score_info
-
-    # amend dataframe with the updated last_analysis_date value stored in time_formatted that was converted from epoch to human readable
-    dataframe.loc['last_analysis_date',:] = time_formatted
-
-    # sort dataframe index in alphabetical order to put the community score at the top
-    dataframe.sort_index(inplace = True)
-
-    # set html to a global value to share the stored value with other functions
-    global html
-
-    # dataframe is output as an html table, and stored in the html variable
-    html = dataframe.to_html(render_links=True, escape=False)
-
-# ////////////////////////////////// END URL REPORT REQUEST
-
-
-
-# ////////////////////////////////// START IMPORT URL LIST
-
-# this function will handle importing a user defined list of urls, validate each url, and store them in an array called lst.  Then each validated entry will be submitted to the urlReport() function, and an html table will be returned for each of them and stored in an array called html_table_array. 
-
-def urlReportLst(arg):
-    print("Option 2:")
-    # open user defined list from file path/name
-    with open(arg) as fcontent:
-        fstring = fcontent.readlines()
-    # regex statement to validate/normalize the content of the user defined list
-    pattern = re.compile(r'(http:\/\/www\.|https:\/\/www\.|http:\/\/|https:\/\/)?[a-z0-9]+([\-\.]{1}[a-z0-9]+)*\.[a-z]{2,5}(:[0-9]{1,5})?(\/.*)?')
-
-    # initialize the lst array to store the validated list
-    lst=[]
-
-    # iterate over each line of the user defined list using the regex pattern to validate and normalize the content
-    for line in fstring:
-        lst.append(pattern.search(line)[0])
-
-    # output the validated list of urls to be sent to the urlReport() function
-    print("Valid URLs ")
-    print(lst, "\n")
-
-    # set dataframe to a global value to share the stored value with other functions
-    global dataframe
-    # set html to a global value to share the stored value with other functions
-    global html
-
-    # initialize array to store our array of html tables
-    html_table_array = []
-
-    # create and store an array of html tables using our validated list in html_table_array
-    for i in lst:
-        urlReport(i)
-        # print(dataframe) is used to print output to the terminal to improve user experience within the terminal.  This can be commented out or removed completely if you do not want to see any output printed in the terminal for each validated entry.
-        print(dataframe, "\n")
-        html_table_array.append(html)
-
-    # update html variable with our array of html tables stored in html_table_array for use with the outputHTML() function
-    html = html_table_array
-
-# ////////////////////////////////// END IMPORT URL LIST
-
-
-
-# ////////////////////////////////// START IMPORT IP LIST
-
-# this function will handle importing a user defined list of IPs, sort each IP as public or private IP range, and store them in separate arrays called Public_IPs or Private_IPs.  Then, since we are only interested in public IPs, only the IPs stored in the Public_IPs array will be validated and submitted to the urlReport() function.  An html table will be returned for each of the IPs and stored in an array called html_table_array. 
-
-def urlReportIPLst(arg):
-    # open user defined list from file path/name
-    print("Option 3:")
-    with open(arg) as fh:
-        string = fh.readlines()
-
-    # regex pattern to filter-sort Private and Public IP addresses
-    pattern = re.compile(r'(^0\.)|(^10\.)|(^100\.6[4-9]\.)|(^100\.[7-9]\d\.)|(^100\.1[0-1]\d\.)|(^100\.12[0-7]\.)|(^127\.)|(^169\.254\.)|(^172\.1[6-9]\.)|(^172\.2[0-9]\.)|(^172\.3[0-1]\.)|(^192\.0\.0\.)|(^192\.0\.2\.)|(^192\.88\.99\.)|(^192\.168\.)|(^198\.1[8-9]\.)|(^198\.51\.100\.)|(^203.0\.113\.)|(^22[4-9]\.)|(^23[0-9]\.)|(^24[0-9]\.)|(^25[0-5]\.)')
-
-    # initializing variables to store our sorted public and private IPs
-    Private_IPs =[]
-    Public_IPs=[]
-
-    # iterate over each line of the user defined list using the regex pattern to IP addresses in the user defined list
-    for line in string:
-        line = line.rstrip()
-        result = pattern.search(line)
-  
-        if result:
-            Private_IPs.append(line)
-    
+import sys
+import time
+import urllib.parse
+from pathlib import Path
+
+import requests
+
+try:
+    from dotenv import load_dotenv
+except ImportError:  # python-dotenv is optional when the key is already in the environment
+    def load_dotenv() -> bool:
+        return False
+
+VT_API = "https://www.virustotal.com/api/v3"
+VERSION = "3.0"
+
+
+class LookupError(Exception):
+    """One target could not be checked. The rest of the list can continue."""
+
+
+def api_key() -> str:
+    load_dotenv()
+    key = os.getenv("VT_API_KEY") or os.getenv("API_KEY1") or ""
+    key = key.strip()
+    if not key:
+        raise LookupError("Set VT_API_KEY or API_KEY1. Do not store the key in this file.")
+    return key
+
+
+def read_lines(path: str) -> list[str]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise LookupError(f"Could not read {path}: {exc}") from exc
+    lines = []
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def public_ip(value: str) -> str:
+    try:
+        parsed = ipaddress.ip_address(value.strip())
+    except ValueError as exc:
+        raise LookupError(f"{value!r} is not an IP address") from exc
+    not_public = (
+        ipaddress.ip_network("100.64.0.0/10"),
+        ipaddress.ip_network("192.88.99.0/24"),
+    )
+    if (
+        parsed.is_private
+        or parsed.is_loopback
+        or parsed.is_multicast
+        or parsed.is_unspecified
+        or parsed.is_reserved
+        or parsed.is_link_local
+        or any(parsed in network for network in not_public)
+    ):
+        raise LookupError(f"{parsed} is not a public address, so it was not sent to VirusTotal")
+    return str(parsed)
+
+
+def normalize_url(value: str) -> str:
+    text = value.strip()
+    if any(ch.isspace() for ch in text) or text.startswith("://"):
+        raise LookupError(f"skipped invalid URL {value!r}")
+    candidate = text if "://" in text else "http://" + text
+    parsed = urllib.parse.urlparse(candidate)
+    host = parsed.hostname or ""
+    if parsed.scheme not in ("http", "https") or "." not in host or " " in text:
+        raise LookupError(f"skipped invalid URL {value!r}")
+    # Reject scheme typos such as ttp:// and htt:// instead of extracting a hostname from them.
+    if "://" in text and not text.lower().startswith(("http://", "https://")):
+        raise LookupError(f"skipped invalid URL {value!r}")
+    return text
+
+
+def classify(value: str) -> tuple[str, str]:
+    text = value.strip()
+    if "://" not in text:
+        try:
+            return "ip", public_ip(text)
+        except LookupError as ip_error:
+            if "not a public address" in str(ip_error) or _looks_like_ip(text):
+                raise
+    return "url", normalize_url(text)
+
+
+def _looks_like_ip(value: str) -> bool:
+    token = value.strip()
+    if token.count(".") == 3 and all(part.isdigit() for part in token.split(".")):
+        return True
+    return ":" in token and all(ch in "0123456789abcdefABCDEF:" for ch in token)
+
+
+def url_id(url: str) -> str:
+    encoded = url if "://" in url else "http://" + url
+    return base64.urlsafe_b64encode(encoded.encode()).decode().strip("=")
+
+
+def vt_get(path: str, key: str, timeout: float) -> dict:
+    response = requests.get(
+        VT_API + path,
+        headers={"Accept": "application/json", "x-apikey": key},
+        timeout=timeout,
+        allow_redirects=False,
+    )
+    if response.status_code == 429:
+        try:
+            wait = int(response.headers.get("Retry-After", "20"))
+        except ValueError:
+            wait = 20
+        wait = min(max(wait, 1), 60)
+        time.sleep(wait)
+        response = requests.get(
+            VT_API + path,
+            headers={"Accept": "application/json", "x-apikey": key},
+            timeout=timeout,
+            allow_redirects=False,
+        )
+    if response.status_code == 404:
+        raise LookupError("VirusTotal has no report for this target")
+    if response.status_code in (301, 302, 303, 307, 308):
+        raise LookupError(f"VirusTotal returned a redirect ({response.status_code})")
+    if response.status_code != 200:
+        detail = response.text.strip().replace("\n", " ")[:240]
+        raise LookupError(f"VirusTotal HTTP {response.status_code}: {detail}")
+    try:
+        payload = response.json()
+    except json.JSONDecodeError as exc:
+        raise LookupError("VirusTotal returned invalid JSON") from exc
+    if not isinstance(payload.get("data"), dict):
+        raise LookupError("VirusTotal response had no data")
+    return payload
+
+
+def community_score(stats: dict) -> str:
+    malicious = int(stats.get("malicious") or 0)
+    total = 0
+    for name in ("harmless", "malicious", "suspicious", "undetected", "timeout"):
+        total += int(stats.get(name) or 0)
+    return f"{malicious}/{total} security vendors flagged this as malicious"
+
+
+def analysis_time(epoch) -> str:
+    if not isinstance(epoch, (int, float)):
+        return "not available"
+    return time.strftime("%c", time.localtime(epoch))
+
+
+def lookup(kind: str, target: str, key: str, timeout: float) -> dict:
+    if kind == "ip":
+        payload = vt_get("/ip_addresses/" + urllib.parse.quote(target), key, timeout)
+        link = "https://www.virustotal.com/gui/ip-address/" + urllib.parse.quote(target)
+    else:
+        identifier = url_id(target)
+        payload = vt_get("/urls/" + identifier, key, timeout)
+        link = "https://www.virustotal.com/gui/url/" + identifier
+    attributes = payload["data"].get("attributes") or {}
+    stats = attributes.get("last_analysis_stats") or {}
+    rows = [
+        ("community score", community_score(stats)),
+        ("last analysis", analysis_time(attributes.get("last_analysis_date"))),
+        ("reputation", str(attributes.get("reputation", ""))),
+        ("VirusTotal report", link),
+    ]
+    if kind == "ip":
+        rows.extend(
+            [
+                ("country", str(attributes.get("country") or "")),
+                ("network", str(attributes.get("network") or "")),
+                ("as owner", str(attributes.get("as_owner") or "")),
+                ("ASN", str(attributes.get("asn") or "")),
+            ]
+        )
+    else:
+        rows.extend(
+            [
+                ("final URL", str(attributes.get("last_final_url") or target)),
+                ("title", str(attributes.get("title") or "")),
+                ("times submitted", str(attributes.get("times_submitted") or "")),
+            ]
+        )
+    return {"title": target, "rows": rows, "link": link}
+
+
+def render_section(result: dict) -> str:
+    body = [
+        "<h2>",
+        html.escape(result["title"]),
+        "</h2>",
+        "<table>",
+        "<tr><th>Field</th><th>Value</th></tr>",
+    ]
+    for label, value in result["rows"]:
+        safe_label = html.escape(str(label))
+        if label == "VirusTotal report" and str(value).startswith("https://www.virustotal.com/"):
+            safe_value = f'<a href="{html.escape(str(value), quote=True)}">{html.escape(str(value))}</a>'
         else:
-            Public_IPs.append(line)
-    
-    
-    """
-    # Un-comment this to display the sorted raw Private and Public IP addresses found in the imported list for debugging
-
-    #print("Private IPs")
-    #print(Private_IPs)
-    #print("Public IPs")
-    #print(Public_IPs)
-
-    """
-    
-    # regex pattern to further filter-sort valid Public IP addresses
-    pattern2 =re.compile(r'(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])')
-    
-    # initialized the sorted array values
-    valid2 =[]
-    invalid2=[]
-
-    # loop through the arrays to filter-sort valid and invalid public ip addresses
-    for i in Public_IPs:
-        i = i.rstrip()
-        result = pattern2.search(i)
-        
-        if result:
-            valid2.append(i)
-        else:
-            invalid2.append(i)
-
-    # displaying the sorted valid IP addresses prior to running the reverse dns lookup
-    print("Valid Public IPs")
-    print(valid2, "\n")
-
-    """
-    # Un-comment this to display invalid ip addresses for debugging
-    print("Invalid IPs")
-    print(invalid2)
-    """
-
-    # set dataframe to a global value to share the stored value with other functions
-    global dataframe
-    # set html to a global value to share the stored value with other functions
-    global html
-    
-    # initialize array to store our array of html tables
-    html_table_array = []
-
-    # create an array of html tables in html_table_array
-    for i in valid2:
-        urlReport(i)
-        # print(dataframe) is used to print output to the terminal to improve user experience within the terminal.  This can be commented out or removed completely if you do not want to see any output printed in the terminal for each validated entry.
-        print(dataframe, "\n")
-        html_table_array.append(html)
-
-    # update html variable with our array of html tables stored in html_table_array for use with the outputHTML() function
-    html = html_table_array
-
-# ////////////////////////////////// END IMPORT IP LIST
+            safe_value = html.escape(str(value))
+        body.append(f"<tr><td>{safe_label}</td><td>{safe_value}</td></tr>")
+    body.append("</table>")
+    return "\n".join(body)
 
 
-
-# ////////////////////////////////// START OUTPUT TO HTML
-
-# this function will take either a single html table or an array of html tables, and write them to a CSS styled html file called "report.html"
-
-def outputHTML():
-
-    # save html with css styled boilerplated code up to the first <body> tag to a variable named "header"
-    header = """<!DOCTYPE html>
-    <html lang="en">
-    <head>
-    <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Automated VirusTotal Analysis Report | API v3</title>
-        <style>
-            body {
-            font-family: Sans-Serif;
-            color: #1d262e;
-            }
-            h1 {
-                font-size: 1.25em;
-                margin: 35px 0 0 30px;
-            }
-            h2 {
-                font-size: .75em;
-                font-weight:normal;
-                margin: 5px 0 15px 30px;
-                color: #7d888b;
-            }
-            h3 {
-                font-size: 1em;
-                font-weight:normal;
-                margin: 0 0 20px 30px;
-                color: #7d888b;
-            }
-            table {
-                text-align: left;
-                width: 90%;
-                border-collapse: collapse;
-                border: none;
-                padding: 0;
-                margin-left: 20px;
-                margin-bottom: 40px;
-                max-width: 780px;
-            }
-            th { 
-                text-align: left;
-                border:none;
-                padding: 10px 0 5px 10px;
-                margin-left: 10px;
-            }
-            tr { 
-                text-align: left;
-                border-bottom: 1px solid #ddd;
-                border-top: none;
-                border-left: none;
-                border-right: none;
-                padding-left: 10px;
-                margin-left: 0;
-            }
-            td { 
-                border-bottom: none;
-                border-top: none;
-                border-left: none;
-                border-right: none;
-                padding-left: 10px;
-            }
-            tr th {
-                padding: 10px 10px 5px 10px;
-            }
-
-        </style>
-    </head>
-    <body>
-    <h1 class="reportHeader">Automated VirusTotal Analysis Report</h1>
-    <h2>VirusTotal API v3</h2>
-    """
-    # add report timestamp
-    report_timestamp = str("<h3>" + report_time + "</h3>")
-
-    # save html closing </ body> and </ html> tags to a variable named "footer"
-    footer = """
-        </body>
-        </html>
-    """
-    # create and open the new report.html file
-    text_file = open("report.html", "w")
-    text_file.write(header)
-    text_file.close()
-
-    # open and append report.html with the human-readable date time stored in the report_timestamp variable
-    text_file = open("report.html", "a") # append mode
-    text_file.write(report_timestamp)
-    text_file.close()
-
-    # open and append report.html with a single html table from urlReport(), or as an array of html tables returned by urlReportLst or urlReportIPLst
-    text_file = open("report.html", "a") # append mode
-    # iterate through the html array and write all the html tables to report.html
-    for x in html:
-        text_file.write(x)
-    text_file.close()
-
-    # open and append report.html with the closing tags stored in the footer variable
-    text_file = open("report.html", "a") # append mode
-    text_file.write(footer)
-    text_file.close()
+def render_note(message: str) -> str:
+    return "<p>" + html.escape(message) + "</p>"
 
 
-# ////////////////////////////////// END OUTPUT TO HTML
+def write_report(sections: list[str], when: str, destination: Path) -> None:
+    document = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>VirusTotal analysis report</title>
+<style>
+body {{ font-family: sans-serif; color: #1d262e; margin: 24px; }}
+h1 {{ font-size: 1.25em; }}
+h2 {{ font-size: 1em; margin-top: 28px; }}
+p, h1, h2 {{ max-width: 780px; }}
+table {{ text-align: left; width: 90%; max-width: 780px; border-collapse: collapse; margin-bottom: 24px; }}
+th, td {{ border-bottom: 1px solid #ddd; padding: 8px 10px; vertical-align: top; }}
+td:first-child {{ white-space: nowrap; color: #445; }}
+</style>
+</head>
+<body>
+<h1>VirusTotal analysis report</h1>
+<p>API v3. {when}</p>
+{sections}
+</body>
+</html>
+""".format(when=html.escape(when), sections="\n".join(sections))
+    destination.write_text(document, encoding="utf-8")
 
 
+def collect(values: list[str]) -> tuple[list[tuple[str, str]], list[str]]:
+    ready = []
+    notes = []
+    for value in values:
+        try:
+            ready.append(classify(value))
+        except LookupError as exc:
+            notes.append(str(exc))
+    return ready, notes
 
 
-# ////////////////////////////////// START Read arguments from the command line
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Look up IP addresses and URLs on VirusTotal API v3 and write report.html."
+    )
+    parser.add_argument("-s", "--single-entry", help="one public IP address or URL")
+    parser.add_argument("-i", "--ip-list", help="text file with one IP address per line")
+    parser.add_argument("-u", "--url-list", help="text file with one URL or hostname per line")
+    parser.add_argument("-o", "--output", default="report.html", help="HTML report path. Default: report.html")
+    parser.add_argument("--delay", type=float, default=0.0, help="seconds to wait between lookups. Default: 0")
+    parser.add_argument("--timeout", type=float, default=30.0, help="HTTP timeout in seconds. Default: 30")
+    parser.add_argument("-V", "--version", action="store_true", help="show the script version")
+    return parser
 
-args = parser.parse_args()
+
+def targets_from_args(args) -> list[str]:
+    found = []
+    if args.single_entry:
+        found.append(args.single_entry.strip())
+    if args.ip_list:
+        found.extend(read_lines(args.ip_list))
+    if args.url_list:
+        found.extend(read_lines(args.url_list))
+    return found
 
 
-# Check for --single-entry or -s
-if args.single_entry:
-    urlReport(args.single_entry)
-    print(dataframe)
-    outputHTML()
-# Check for --ip-list or -i
-elif args.ip_list:
-    urlReportIPLst(args.ip_list)
-    outputHTML()
-# Check for --url-list or -u
-elif args.url_list:
-    urlReportLst(args.url_list)
-    outputHTML()
-# Check for --version or -V
-elif args.version:
-    print("VT API v3 IP address and URL analysis 2.0")
-# Print usage information if no arguments are provided
-else:
-    print("usage: vt-ip-url-analysis.py [-h] [-s SINGLE_ENTRY] [-i IP_LIST] [-u URL_LIST] [-V]")
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.version and not (args.single_entry or args.ip_list or args.url_list):
+        print(f"VT API v3 IP address and URL analysis {VERSION}")
+        return 0
+    if args.delay < 0 or args.timeout <= 0:
+        print("delay cannot be negative and timeout must be greater than 0", file=sys.stderr)
+        return 1
+    try:
+        requested = targets_from_args(args)
+    except LookupError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    if not requested:
+        build_parser().print_help(sys.stderr)
+        return 1
+    ready, notes = collect(requested)
+    for note in notes:
+        print(note, file=sys.stderr)
+    if not ready and notes:
+        write_report([render_note(note) for note in notes], time.strftime("%c"), Path(args.output))
+        print(f"Wrote {args.output}")
+        return 1
+    try:
+        key = api_key()
+    except LookupError as exc:
+        print(exc, file=sys.stderr)
+        return 1
 
-# ////////////////////////////////// END Read arguments from the command line
+    sections = [render_note(note) for note in notes]
+    failures = len(notes)
+    for index, (kind, target) in enumerate(ready):
+        if index and args.delay:
+            time.sleep(args.delay)
+        try:
+            result = lookup(kind, target, key, args.timeout)
+        except LookupError as exc:
+            failures += 1
+            message = f"{target}: {exc}"
+            print(message, file=sys.stderr)
+            sections.append(render_note(message))
+            continue
+        except requests.RequestException as exc:
+            failures += 1
+            message = f"{target}: could not reach VirusTotal ({exc.__class__.__name__})"
+            print(message, file=sys.stderr)
+            sections.append(render_note(message))
+            continue
+        print(f"{target}: {result['rows'][0][1]}")
+        sections.append(render_section(result))
+    write_report(sections, time.strftime("%c"), Path(args.output))
+    print(f"Wrote {args.output}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -27,7 +27,11 @@ Here's a sample of the command to run the script using a single entry, google.co
 python3 vt-ip-url-analysis.py -s google.com
 ```
 
-The results returned by VT's API(v3) are then filtered for high-level analysis to quickly determine whether entries are harmless or need further investigation.
+IP addresses are checked on the IP address endpoint. URLs are checked on the URL endpoint. Each row in the HTML report links to the matching page on virustotal.com.
+
+Private, loopback, and reserved addresses are not sent to VirusTotal. A list line that is not a public IP or an http(s) URL is skipped, and the script keeps going. A missing VirusTotal report is reported as HTTP 404 instead of crashing. The report escapes text from the target list so a URL cannot inject markup.
+
+The original script looked up IP addresses as URLs and built the report link from a SHA256 of `http://<target>/`. Those links did not open the IP report. The rate-limit response is retried once. Redirects are not followed, so the API key stays on the VirusTotal request.
 
 ![Security Automation Python DNS Lookups](https://www.brettfullam.com/static/1bc2c826633bfac4fdb3f31b637ee33e/69b48/security-automation-virustotal-api-v3.jpg)
 
@@ -41,13 +45,15 @@ For more information about this script, check out my article on "[Security Autom
 
 1. Download the script or use git to clone the repository
 
-2. Install dependencies.  This script was created using Python3, and I've included a requirements.txt file listing the necessary dependencies.  More information on how to install dependencies for this project can be found in my article ["Security Automation with Python — IP address and URL analysis via VirusTotal's API v3 with HTML Reporting"](https://www.brettfullam.com/security-automation-with-python-ip-address-and-url-analysis-via-virus-totals-api-v-3-with-html-reporting/).
+2. Install dependencies with `pip install -r requirements.txt`. The script needs `requests` and `python-dotenv`. Pandas is no longer required. Python 3.10 or newer is enough.
 
-3. You'll also need to create a .env file in the same directory as the Python script. Inside the .env file add the following code and insert your VirusTotal API key as indicated:
+3. Put the VirusTotal API key in the environment, or in a `.env` file next to the script. Either name works:
 
 ``` noLineNumbers
-API_KEY1=<insert your vt API key here>
+VT_API_KEY=<insert your vt API key here>
 ```
+
+`API_KEY1` is still read so older `.env` files keep working. The key is not stored in the script.
 
 > ALWAYS remember to make sure you add ".env" to your .gitignore file to keep it from being sent to github and exposing your API key in the repository.  For more information on working with .env files, take a look at Drew Seewald's article ["Using dotenv to Hide Sensitive Information in Python--Hide your passwords and API tokens to make your code more secure"](https://towardsdatascience.com/using-dotenv-to-hide-sensitive-information-in-python-77ab9dfdaac8 "Using dotenv to Hide Sensitive Information in Python").
 

@@ -130,6 +130,7 @@ dmypy.json
 
 # HTML report output
 index.html
+report.html
 
 bin/
 
