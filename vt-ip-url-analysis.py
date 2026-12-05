@@ -8,6 +8,7 @@ import json
 import base64
 import os
 import hashlib
+import ipaddress
 from dotenv import load_dotenv
 
 
@@ -60,21 +61,28 @@ report_time = ' '
 
 # this is the function that will take user input or input from a list to submit urls to VirusTotal for url reports, receive and format the returned json for generating our html reports
 
-def urlReport(arg):
+def _is_ip(value):
+    try:
+        ipaddress.ip_address(value.strip())
+        return True
+    except ValueError:
+        return False
+
+
+def urlReport(arg, kind="url"):
 
     # user input, ip or url, to be submitted for a url analysis stored in the target_url variable
     target_url = arg
 
-    # For a url analysis report virustotal requires the "URL identifier" or base64 representation of URL to scan (w/o padding)
-
-    # create virustotal "url identifier" from user input stored in target_url
-    # Encode the user submitted url to base64 and strip the "==" from the end
-    url_id = base64.urlsafe_b64encode(target_url.encode()).decode().strip("=")
-
-    # print(url_id)
-
-    # amend the virustotal apiv3 url to include the unique generated url_id
-    url = "https://www.virustotal.com/api/v3/urls/" + url_id
+    # IP addresses have their own endpoint. Sending one to the URL endpoint
+    # returns an error object with no "data" key.
+    if kind == "ip":
+        url = "https://www.virustotal.com/api/v3/ip_addresses/" + requests.utils.quote(target_url)
+    else:
+        # For a url analysis report virustotal requires the "URL identifier" or base64 representation of URL to scan (w/o padding)
+        # Encode the user submitted url to base64 and strip the "==" from the end
+        url_id = base64.urlsafe_b64encode(target_url.encode()).decode().strip("=")
+        url = "https://www.virustotal.com/api/v3/urls/" + url_id
 
 
     # while you can enter your API key directly for the "x-apikey" it's not recommended as a "best practice" and should be stored-accessed separately in a .env file (see comment under "load_dotenv()"" for more information
@@ -83,10 +91,23 @@ def urlReport(arg):
         "x-apikey": API_KEY
     }
 
-    response = requests.request("GET", url, headers=headers)
+    response = requests.request("GET", url, headers=headers, timeout=30)
 
     # load returned json from virustotal into a python dictionary called decodedResponse
-    decodedResponse = json.loads(response.text)
+    try:
+        decodedResponse = json.loads(response.text)
+    except json.JSONDecodeError:
+        print("VirusTotal returned a non-JSON response for " + str(target_url) + " (HTTP " + str(response.status_code) + ")")
+        return False
+
+    # An error body has no "data" key. Keep going with the rest of a list.
+    if not isinstance(decodedResponse, dict) or "data" not in decodedResponse or "attributes" not in decodedResponse.get("data", {}):
+        error = decodedResponse.get("error") if isinstance(decodedResponse, dict) else None
+        detail = error.get("message") if isinstance(error, dict) else str(decodedResponse)[:200]
+        print("No VirusTotal report for " + str(target_url) + ": " + str(detail))
+        return False
+
+    attributes = decodedResponse["data"]["attributes"]
 
     # grab the epoch timestamp at run time and convert to human-readable for the html report header information
     timeStamp = time.time()
@@ -101,33 +122,33 @@ def urlReport(arg):
     global dataframe
 
     # grab "last_analysis_date" key data to convert epoch timestamp to human readable date time formatted
-    epoch_time = (decodedResponse["data"]["attributes"]["last_analysis_date"])
+    epoch_time = attributes.get("last_analysis_date")
     
     # convert epoch time to human readable date time and store in the time_formatted variable
     # the original key last_analysis_date from the returned virustotal json will be removed and replaced with an updated last_analysis_date value that's now human readable
-    time_formatted = time.strftime('%c', time.localtime(epoch_time))
+    if isinstance(epoch_time, (int, float)):
+        time_formatted = time.strftime('%c', time.localtime(epoch_time))
+    else:
+        time_formatted = "not available"
 
-    # create sha256 encoded vt "id" of each url or ip address to generate a hypertext link to a virustotal report in each table
-    # create a string value of the complete url to be encoded
-    UrlId_unEncrypted = ("http://" + target_url + "/")
+    # IP reports link to the IP page. URL reports keep the original SHA256 link.
+    if kind == "ip":
+        vt_urlReportLink = "https://www.virustotal.com/gui/ip-address/" + target_url
+    else:
+        # create sha256 encoded vt "id" of each url to generate a hypertext link to a virustotal report in each table
+        # create a string value of the complete url to be encoded
+        UrlId_unEncrypted = ("http://" + target_url + "/")
 
-    # begin function for encrypting our hyperlink string to sha256
-    def encrypt_string(hash_string):
-        sha_signature = \
-            hashlib.sha256(hash_string.encode()).hexdigest()
-        return sha_signature
+        def encrypt_string(hash_string):
+            sha_signature = \
+                hashlib.sha256(hash_string.encode()).hexdigest()
+            return sha_signature
 
-    # store the hyperlink string to be hashed in the variable hash_string
-    hash_string = UrlId_unEncrypted
-    
-    # encrypt and store our sha256 hashed hypertext string as
-    sha_signature = encrypt_string(hash_string)
- 
-    # create the hypertext link to the virustotal.com report
-    vt_urlReportLink = ("https://www.virustotal.com/gui/url/" + sha_signature)
+        sha_signature = encrypt_string(UrlId_unEncrypted)
+        vt_urlReportLink = ("https://www.virustotal.com/gui/url/" + sha_signature)
 
-    # strip the "data" and "attribute" keys from the decodedResponse dictionary and only include the keys listed within "attributes" to create a more concise list stored in a new dictionary called a_json
-    filteredResponse = (decodedResponse["data"]["attributes"])
+    # Copy attributes so later formatting does not change the stats used for the score.
+    filteredResponse = dict(attributes)
 
     # create an array of keys to be removed from attributes to focus on specific content for quicker/higher-level analysis
     keys_to_remove = [
@@ -160,6 +181,12 @@ def urlReport(arg):
     for key in keys_to_remove:
       filteredResponse.pop(key, None)
 
+    # Pandas treats the row as a nested dict when the first value is a dict, then
+    # crashes on the next integer. favicon is one of those dicts. Stringify dicts.
+    for key, value in list(filteredResponse.items()):
+        if isinstance(value, dict):
+            filteredResponse[key] = json.dumps(value)
+
     # create a dataframe with the remaining keys stored in the filteredResponse dictionary
     # orient="index" is necessary in order to list the index of attribute keys as rows and not as columns
     dataframe = pd.DataFrame.from_dict(filteredResponse, orient="index")
@@ -168,10 +195,11 @@ def urlReport(arg):
     dataframe.columns = [target_url]
 
     # grab "malicious" key data from last_analysis_stats to create the first part of the community_score_info
-    community_score = (decodedResponse["data"]["attributes"]["last_analysis_stats"]["malicious"])
+    stats = attributes.get("last_analysis_stats") or {}
+    community_score = stats.get("malicious", 0)
 
     # grab the sum of last_analysis_stats to create the total number of security vendors that reviewed the URL for the second half of the community_score_info
-    total_vt_reviewers = (decodedResponse["data"]["attributes"]["last_analysis_stats"]["harmless"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["malicious"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["suspicious"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["undetected"])+(decodedResponse["data"]["attributes"]["last_analysis_stats"]["timeout"])
+    total_vt_reviewers = stats.get("harmless", 0) + stats.get("malicious", 0) + stats.get("suspicious", 0) + stats.get("undetected", 0) + stats.get("timeout", 0)
 
     # create a custom community score using community_score and the total_vt_reviewers values
     community_score_info = str(community_score)+ ("/") + str(total_vt_reviewers) + ("  :  security vendors flagged this as malicious")
@@ -194,6 +222,8 @@ def urlReport(arg):
     # dataframe is output as an html table, and stored in the html variable
     html = dataframe.to_html(render_links=True, escape=False)
 
+    return True
+
 # ////////////////////////////////// END URL REPORT REQUEST
 
 
@@ -215,7 +245,11 @@ def urlReportLst(arg):
 
     # iterate over each line of the user defined list using the regex pattern to validate and normalize the content
     for line in fstring:
-        lst.append(pattern.search(line)[0])
+        match = pattern.search(line)
+        if match:
+            lst.append(match[0])
+        else:
+            print("Skipped invalid URL: " + line.strip())
 
     # output the validated list of urls to be sent to the urlReport() function
     print("Valid URLs ")
@@ -231,7 +265,8 @@ def urlReportLst(arg):
 
     # create and store an array of html tables using our validated list in html_table_array
     for i in lst:
-        urlReport(i)
+        if not urlReport(i):
+            continue
         # print(dataframe) is used to print output to the terminal to improve user experience within the terminal.  This can be commented out or removed completely if you do not want to see any output printed in the terminal for each validated entry.
         print(dataframe, "\n")
         html_table_array.append(html)
@@ -254,7 +289,7 @@ def urlReportIPLst(arg):
         string = fh.readlines()
 
     # regex pattern to filter-sort Private and Public IP addresses
-    pattern = re.compile(r'(^0\.)|(^10\.)|(^100\.6[4-9]\.)|(^100\.[7-9]\d\.)|(^100\.1[0-1]\d\.)|(^100\.12[0-7]\.)|(^127\.)|(^169\.254\.)|(^172\.1[6-9]\.)|(^172\.2[0-9]\.)|(^172\.3[0-1]\.)|(^192\.0\.0\.)|(^192\.0\.2\.)|(^192\.88\.99\.)|(^192\.168\.)|(^198\.1[8-9]\.)|(^198\.51\.100\.)|(^203.0\.113\.)|(^22[4-9]\.)|(^23[0-9]\.)|(^24[0-9]\.)|(^25[0-5]\.)')
+    pattern = re.compile(r'(^0\.)|(^10\.)|(^100\.6[4-9]\.)|(^100\.[7-9]\d\.)|(^100\.1[0-1]\d\.)|(^100\.12[0-7]\.)|(^127\.)|(^169\.254\.)|(^172\.1[6-9]\.)|(^172\.2[0-9]\.)|(^172\.3[0-1]\.)|(^192\.0\.0\.)|(^192\.0\.2\.)|(^192\.88\.99\.)|(^192\.168\.)|(^198\.1[8-9]\.)|(^198\.51\.100\.)|(^203\.0\.113\.)|(^22[4-9]\.)|(^23[0-9]\.)|(^24[0-9]\.)|(^25[0-5]\.)')
 
     # initializing variables to store our sorted public and private IPs
     Private_IPs =[]
@@ -319,7 +354,8 @@ def urlReportIPLst(arg):
 
     # create an array of html tables in html_table_array
     for i in valid2:
-        urlReport(i)
+        if not urlReport(i, kind="ip"):
+            continue
         # print(dataframe) is used to print output to the terminal to improve user experience within the terminal.  This can be commented out or removed completely if you do not want to see any output printed in the terminal for each validated entry.
         print(dataframe, "\n")
         html_table_array.append(html)
@@ -451,9 +487,10 @@ args = parser.parse_args()
 
 # Check for --single-entry or -s
 if args.single_entry:
-    urlReport(args.single_entry)
-    print(dataframe)
-    outputHTML()
+    entry_kind = "ip" if _is_ip(args.single_entry) else "url"
+    if urlReport(args.single_entry, kind=entry_kind):
+        print(dataframe)
+        outputHTML()
 # Check for --ip-list or -i
 elif args.ip_list:
     urlReportIPLst(args.ip_list)

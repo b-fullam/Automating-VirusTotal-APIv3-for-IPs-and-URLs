@@ -41,7 +41,7 @@ For more information about this script, check out my article on "[Security Autom
 
 1. Download the script or use git to clone the repository
 
-2. Install dependencies.  This script was created using Python3, and I've included a requirements.txt file listing the necessary dependencies.  More information on how to install dependencies for this project can be found in my article ["Security Automation with Python — IP address and URL analysis via VirusTotal's API v3 with HTML Reporting"](https://www.brettfullam.com/security-automation-with-python-ip-address-and-url-analysis-via-virus-totals-api-v-3-with-html-reporting/).
+2. Install dependencies.  This script was created using Python3, and I've included a requirements.txt file listing the necessary dependencies.  Use Python 3.10 or newer and install from this requirements file. The old pins pulled NumPy 1.22, which does not import on Python 3.11. More information on how to install dependencies for this project can be found in my article ["Security Automation with Python — IP address and URL analysis via VirusTotal's API v3 with HTML Reporting"](https://www.brettfullam.com/security-automation-with-python-ip-address-and-url-analysis-via-virus-totals-api-v-3-with-html-reporting/).
 
 3. You'll also need to create a .env file in the same directory as the Python script. Inside the .env file add the following code and insert your VirusTotal API key as indicated:
 
